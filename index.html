@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: 'Segoe UI', 'Noto Sans JP', sans-serif; margin: 0; background: #f4f6fb; color: #333; }
+  header { background: linear-gradient(135deg,#4a6cf7,#6a4bd6); color:#fff; padding:14px 16px; }
+  header h1 { margin:0; font-size:18px; }
+  .who { margin-top:8px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:13px; }
+  .who select { padding:6px; border-radius:6px; border:none; font-size:14px; }
+  .badge { background:rgba(255,255,255,.25); padding:2px 8px; border-radius:10px; font-size:12px; }
+  nav { display:flex; gap:4px; overflow-x:auto; background:#fff; border-bottom:1px solid #e3e6ef; padding:0 8px; }
+  nav button { border:none; background:none; padding:12px 12px; font-size:13px; color:#666; cursor:pointer; border-bottom:3px solid transparent; white-space:nowrap; }
+  nav button.active { color:#4a6cf7; border-bottom-color:#4a6cf7; font-weight:bold; }
+  main { padding:16px; max-width:900px; margin:0 auto; }
+  .card { background:#fff; border-radius:10px; padding:16px; margin-bottom:14px; box-shadow:0 2px 8px rgba(0,0,0,.05); }
+  h2 { font-size:16px; margin:0 0 12px; color:#4a6cf7; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { padding:8px; border-bottom:1px solid #eee; text-align:left; }
+  th { background:#f0f2fa; color:#555; }
+  label { display:block; font-size:13px; margin:10px 0 4px; color:#555; }
+  input,select,textarea { width:100%; padding:8px; border:1px solid #cfd4e4; border-radius:6px; font-size:14px; }
+  button.primary { background:#4a6cf7; color:#fff; border:none; padding:10px 18px; border-radius:8px; font-size:14px; cursor:pointer; margin-top:12px; }
+  button.small { padding:5px 10px; font-size:12px; border-radius:6px; border:none; cursor:pointer; }
+  .approve { background:#2e9e5b; color:#fff; }
+  .reject { background:#e05a5a; color:#fff; }
+  .status { padding:2px 8px; border-radius:10px; font-size:12px; font-weight:bold; }
+  .s-希望中 { background:#fff3cd; color:#8a6d00; }
+  .s-確定 { background:#d5f0e0; color:#1c7a44; }
+  .s-差戻 { background:#fde0e0; color:#b02a2a; }
+  .s-承認済 { background:#dce6ff; color:#294bbd; }
+  .muted { color:#999; font-size:12px; }
+  .hidden { display:none; }
+  .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#333; color:#fff; padding:10px 18px; border-radius:8px; font-size:14px; opacity:0; transition:opacity .3s; }
+  .toast.show { opacity:1; }
+  .row2 { display:flex; gap:10px; } .row2 > div { flex:1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🗓 シフト管理アプリ</h1>
+  <div class="who">
+    <span>あなた：</span>
+    <select id="userSelect" onchange="onUserChange()"><option>読み込み中...</option></select>
+    <span class="badge" id="roleBadge"></span>
+  </div>
+</header>
+
+<nav id="nav"></nav>
+<main>
+  <div id="view"></div>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+  var STAFF = [];        // スタッフ一覧
+  var ME = null;         // 選んだ本人
+  var TABS = [];
+
+  // 起動
+  google.script.run.withSuccessHandler(function(list){
+    STAFF = list;
+    var sel = document.getElementById('userSelect');
+    sel.innerHTML = list.map(function(s){
+      return '<option value="'+s['スタッフNo']+'">'+s['氏名']+'（'+s['店舗']+'）</option>';
+    }).join('');
+    onUserChange();
+  }).getStaffList();
+
+  function onUserChange(){
+    var no = document.getElementById('userSelect').value;
+    ME = STAFF.filter(function(s){ return String(s['スタッフNo'])===String(no); })[0];
+    var isMgr = ME && ME['スタッフランク']==='リーダー';
+    document.getElementById('roleBadge').textContent = isMgr ? '店長モード' : 'スタッフ';
+    TABS = [
+      {id:'staff', name:'スタッフ一覧'},
+      {id:'request', name:'シフト希望を出す'},
+      {id:'shifts', name:isMgr?'シフト一覧(全員)':'自分のシフト'}
+    ];
+    if(isMgr) TABS.push({id:'approve', name:'承認する'});
+    TABS.push({id:'kintai', name:'勤怠実績'});
+    TABS.push({id:'summary', name:'店舗別集計'});
+    renderNav('staff');
+    show('staff');
+  }
+
+  function renderNav(active){
+    document.getElementById('nav').innerHTML = TABS.map(function(t){
+      return '<button class="'+(t.id===active?'active':'')+'" onclick="show(\''+t.id+'\')">'+t.name+'</button>';
+    }).join('');
+  }
+
+  function show(id){
+    renderNav(id);
+    var v = document.getElementById('view');
+    v.innerHTML = '<div class="card muted">読み込み中...</div>';
+    if(id==='staff') return renderStaff();
+    if(id==='request') return renderRequest();
+    if(id==='shifts') return renderShifts(false);
+    if(id==='approve') return renderShifts(true);
+    if(id==='kintai') return renderKintai();
+    if(id==='summary') return renderSummary();
+  }
+
+  // スタッフ一覧
+  function renderStaff(){
+    var isMgr = ME['スタッフランク']==='リーダー';
+    var rows = STAFF.map(function(s){
+      var wage = isMgr ? (s['時給']+'円') : '－'; // 時給は店長のみ表示
+      return '<tr><td>'+s['スタッフNo']+'</td><td>'+s['氏名']+'</td><td>'+s['スタッフランク']+'</td><td>'+s['店舗']+'</td><td>'+s['雇用形態']+'</td><td>'+wage+'</td><td>'+(s['稼働可能曜日']||'')+'</td></tr>';
+    }).join('');
+    document.getElementById('view').innerHTML =
+      '<div class="card"><h2>スタッフ一覧</h2>'+
+      (isMgr?'':'<p class="muted">※時給は店長のみ表示されます</p>')+
+      '<table><tr><th>No</th><th>氏名</th><th>ランク</th><th>店舗</th><th>雇用形態</th><th>時給</th><th>稼働可能曜日</th></tr>'+rows+'</table></div>';
+  }
+
+  // シフト希望フォーム
+  function renderRequest(){
+    document.getElementById('view').innerHTML =
+      '<div class="card"><h2>シフト希望を出す</h2>'+
+      '<p class="muted">申請者：'+ME['氏名']+'</p>'+
+      '<label>勤務日</label><input type="date" id="r_date">'+
+      '<div class="row2"><div><label>希望開始</label><input type="time" id="r_start"></div>'+
+      '<div><label>希望終了</label><input type="time" id="r_end"></div></div>'+
+      '<label>店舗</label><select id="r_store"><option>渋谷店</option><option>新宿店</option><option>池袋店</option></select>'+
+      '<label>備考</label><textarea id="r_note" rows="2"></textarea>'+
+      '<button class="primary" onclick="submitRequest()">希望を出す</button></div>';
+    document.getElementById('r_store').value = ME['店舗'];
+  }
+  function submitRequest(){
+    var d = document.getElementById('r_date').value;
+    if(!d){ toast('勤務日を入れてください'); return; }
+    var data = { staffNo:ME['スタッフNo'], name:ME['氏名'], date:d,
+      startWish:document.getElementById('r_start').value,
+      endWish:document.getElementById('r_end').value,
+      store:document.getElementById('r_store').value,
+      note:document.getElementById('r_note').value };
+    google.script.run.withSuccessHandler(function(res){
+      toast('シフト希望を登録しました（No.'+res.no+'）'); show('shifts');
+    }).addShiftRequest(data);
+  }
+
+  // シフト一覧（forApprove=true なら店長の承認画面）
+  function renderShifts(forApprove){
+    var isMgr = ME['スタッフランク']==='リーダー';
+    google.script.run.withSuccessHandler(function(list){
+      if(forApprove) list = list.filter(function(s){ return s['ステータス']==='希望中'; });
+      if(list.length===0){
+        document.getElementById('view').innerHTML='<div class="card"><h2>'+(forApprove?'承認する':'シフト')+'</h2><p class="muted">'+(forApprove?'承認待ちのシフトはありません':'シフトがありません')+'</p></div>';
+        return;
+      }
+      var rows = list.map(function(s){
+        var st = s['ステータス'];
+        var actions = '';
+        if(forApprove){
+          actions = '<button class="small approve" onclick="doApprove('+s['シフトNo']+',\''+(s['希望開始']||'')+'\',\''+(s['希望終了']||'')+'\')">承認</button> '+
+                    '<button class="small reject" onclick="doReject('+s['シフトNo']+')">差戻</button>';
+        }
+        var fixed = (s['確定開始']||'')+ (s['確定終了']?('〜'+s['確定終了']):'');
+        return '<tr><td>'+s['勤務日']+'</td><td>'+s['氏名']+'</td><td>'+s['店舗']+'</td>'+
+               '<td>'+(s['希望開始']||'')+'〜'+(s['希望終了']||'')+'</td>'+
+               '<td>'+fixed+'</td>'+
+               '<td><span class="status s-'+st+'">'+st+'</span></td>'+
+               (forApprove?('<td>'+actions+'</td>'):'')+'</tr>';
+      }).join('');
+      document.getElementById('view').innerHTML =
+        '<div class="card"><h2>'+(forApprove?'承認する（希望中のみ）':(isMgr?'シフト一覧（全員）':'自分のシフト'))+'</h2>'+
+        '<table><tr><th>勤務日</th><th>氏名</th><th>店舗</th><th>希望</th><th>確定</th><th>状態</th>'+(forApprove?'<th>操作</th>':'')+'</tr>'+rows+'</table></div>';
+    }).getShiftList(ME['スタッフNo'], ME['スタッフランク']);
+  }
+  function doApprove(no,s,e){
+    var startFix = prompt('確定開始時刻（例 09:00）', s||'09:00'); if(startFix===null) return;
+    var endFix = prompt('確定終了時刻（例 17:00）', e||'17:00'); if(endFix===null) return;
+    google.script.run.withSuccessHandler(function(){ toast('承認・確定しました'); show('approve'); })
+      .approveShift(no, startFix, endFix, ME['氏名']);
+  }
+  function doReject(no){
+    var reason = prompt('差戻の理由（任意）',''); if(reason===null) return;
+    google.script.run.withSuccessHandler(function(){ toast('差し戻しました'); show('approve'); })
+      .rejectShift(no, reason);
+  }
+
+  // 勤怠実績
+  function renderKintai(){
+    document.getElementById('view').innerHTML =
+      '<div class="card"><h2>勤怠実績を登録</h2>'+
+      '<p class="muted">対象：'+ME['氏名']+'</p>'+
+      '<label>勤務日</label><input type="date" id="k_date">'+
+      '<div class="row2"><div><label>出勤時刻</label><input type="time" id="k_in"></div>'+
+      '<div><label>退勤時刻</label><input type="time" id="k_out"></div></div>'+
+      '<div class="row2"><div><label>休憩（分）</label><input type="number" id="k_break" value="60"></div>'+
+      '<div><label>遅刻早退区分</label><select id="k_late"><option>なし</option><option>遅刻</option><option>早退</option><option>欠勤</option></select></div></div>'+
+      '<label>コメント</label><textarea id="k_comment" rows="2"></textarea>'+
+      '<button class="primary" onclick="submitKintai()">実績を登録（実働時間は自動計算）</button></div>'+
+      '<div id="kResult"></div>';
+  }
+  function submitKintai(){
+    var d = document.getElementById('k_date').value;
+    if(!d){ toast('勤務日を入れてください'); return; }
+    var data = { staffNo:ME['スタッフNo'], name:ME['氏名'], date:d,
+      inTime:document.getElementById('k_in').value,
+      outTime:document.getElementById('k_out').value,
+      breakMin:document.getElementById('k_break').value,
+      lateType:document.getElementById('k_late').value,
+      approver:ME['氏名'],
+      comment:document.getElementById('k_comment').value };
+    google.script.run.withSuccessHandler(function(res){
+      toast('登録しました（実働 '+res.work+' 時間）');
+      document.getElementById('kResult').innerHTML='<div class="card">実働時間：<b>'+res.work+' 時間</b> と記録しました。</div>';
+    }).addKintai(data);
+  }
+
+  // 店舗別集計
+  function renderSummary(){
+    google.script.run.withSuccessHandler(function(list){
+      var rows = list.map(function(r){
+        return '<tr><td>'+r['店舗']+'</td><td>'+r['人数']+'</td><td>'+r['平均時給']+'円</td><td>'+r['延べ実働時間']+' 時間</td></tr>';
+      }).join('');
+      document.getElementById('view').innerHTML =
+        '<div class="card"><h2>店舗別集計</h2>'+
+        '<table><tr><th>店舗</th><th>人数</th><th>平均時給</th><th>延べ実働時間</th></tr>'+rows+'</table>'+
+        '<p class="muted">※延べ実働時間は勤怠実績の合計です</p></div>';
+    }).getSummary();
+  }
+
+  // トースト
+  function toast(msg){
+    var t=document.getElementById('toast'); t.textContent=msg; t.classList.add('show');
+    setTimeout(function(){ t.classList.remove('show'); },2200);
+  }
+</script>
+</body>
+</html>
